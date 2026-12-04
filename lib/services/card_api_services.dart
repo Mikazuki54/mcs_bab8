@@ -3,13 +3,12 @@ import 'package:dio/dio.dart';
 
 class CardApiService {
   final dio = Dio();
-  final cardBridgeUrl = "http://localhost:55000"; // SESUAIKAN DENGAN IP PC DAN **PORT** YANG DIGUNAKAN PADA BAB 6
+  final cardControllerUrl = "http://127.0.0.1:50000";
 
   Future<CardBridgeModel> getUid() async {
-    final response = await dio.get("$cardBridgeUrl/cards");
+    final response = await dio.get("$cardControllerUrl/cards");
     return CardBridgeModel.fromJson(response.data);
   }
-
-  Future deleteCard({required String idCard}) async =>
-      (await dio.delete("$cardBridgeUrl/card/delete/$idCard")).data;
+  Future deleteCard({required String idCard}) async => 
+      (await dio.delete("$cardControllerUrl/card/delete/$idCard")).data;
 }

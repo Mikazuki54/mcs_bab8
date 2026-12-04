@@ -18,13 +18,13 @@ class CustomServoButton extends StatelessWidget {
     required this.onTapRightButton,
   });
 
-  Widget _button(String text, Color color, VoidCallback onTap) {
+  Widget _button(String text, Color color, VoidCallback onTap){
     return ElevatedButton(
       style: ElevatedButton.styleFrom(
         padding: const EdgeInsets.symmetric(horizontal: 40, vertical: 20),
         backgroundColor: color,
       ),
-      onPressed: onTap,
+      onPressed: onTap, 
       child: Text(text, style: const TextStyle(color: Colors.white)),
     );
   }

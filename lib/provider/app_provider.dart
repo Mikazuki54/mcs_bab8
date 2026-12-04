@@ -2,9 +2,10 @@ import 'package:bab8/models/card_bridge_model.dart';
 import 'package:bab8/models/servo_status_model.dart';
 import 'package:bab8/services/card_api_services.dart';
 import 'package:bab8/services/servo_api_services.dart';
+
 import 'package:flutter/material.dart';
 
-class AppProvider extends ChangeNotifier {
+class AppProvider extends ChangeNotifier{
   final _servoApi = ServoApiService();
   final _cardApi = CardApiService();
   ServoStatusModel? servoStatusModel;
@@ -22,14 +23,13 @@ class AppProvider extends ChangeNotifier {
   }
 
   Future changeServoStatus({required String status}) =>
-      _servoApi.writeServoStatus(status: status);
-
+        _servoApi.writeServoStatus(status: status);
+  
   Stream<CardBridgeModel> getUid() async* {
     while (true) {
       yield cardBridgeModel = await _cardApi.getUid();
       await Future.delayed(const Duration(seconds: 2));
     }
   }
-
-  Future deleteUid({required String uid}) => _cardApi.deleteCard(idCard: uid);
+    Future deleteUid({required String uid}) => _cardApi.deleteCard(idCard: uid);
 }

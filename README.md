@@ -10,10 +10,14 @@ Dokumen ini **khusus membahas folder `lib/`** pada proyek `bab8`. Penjelasan men
 
 **Aplikasi bab8** adalah aplikasi Flutter yang berfungsi sebagai **remote control** dan **monitor** untuk dua sistem IoT yang sudah dibangun pada bab sebelumnya:
 
-| Backend | Folder | Port | Database | Yang dikelola |
-| :--- | :--- | :--- | :--- | :--- |
-| Card Bridge | `testbab6` | `55000` | `mcsbab6` | Daftar UID kartu RFID |
-| Servo Controller | `testbab7` | `50001` | `testbab7` | Status motor servo |
+| Backend | Proyek | Port backend | Alamat di kode Flutter sekarang | Database | Yang dikelola |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| Card Bridge | `testbab6` | `55000` | `http://127.0.0.1:50000` | `mcsbab6` | Daftar UID kartu RFID |
+| Servo Controller | `testbab7` | `50001` | `http://127.0.0.1:55000` | `testbab7` | Status motor servo |
+
+> **Dua alamat di kolom "kode Flutter" belum cocok dengan port backend.** `testbab6/main.go` memakai `:55000`, sedangkan `card_api_services.dart` menembak `:50000`. `testbab7/main.go` memakai `:50001`, sedangkan `servo_api_services.dart` menembak `:55000`. Selama dua baris itu belum disamakan, aplikasi akan menampilkan pesan error koneksi. Bagian 6.3, 6.4, dan 7 menunjukkan baris yang harus diubah.
+>
+> Angka port bukan aturan tetap. Yang mengikat adalah baris `Run(":55000")` dan `Run(":50001")` di `main.go` masing-masing proyek Go. Kalau kamu mengubah port di sana, ubah juga dua baris URL di `lib/services/`.
 
 Aplikasi ini **tidak menyimpan data sendiri**. Tidak ada SQLite, tidak ada file lokal, tidak ada `shared_preferences`. Semua data tinggal di PostgreSQL milik masing-masing backend, dan Flutter hanya menampilkan serta mengirim perintah lewat HTTP.
 
@@ -53,8 +57,8 @@ Alur satu perintah servo, dari sentuhan sampai database:
 1. Pelanggan menekan tombol "Set Servo to 1".
 2. Petugas loket (`home_page.dart`) memanggil kepala gudang (`AppProvider`).
 3. Kepala gudang menyerahkan paket ke kurir (`ServoApiService`).
-4. Kurir berangkat ke `http://localhost:50001/servo/update/1`.
-5. Kantor cabang (`testbab7`) menulis ke buku besar (`PostgreSQL`), lalu membalas `{"StatusServo":1}`.
+4. Kurir berangkat ke `http://127.0.0.1:55000/servo/update/1` (alamat yang tertulis di kode sekarang; port backend servo yang benar `50001`).
+5. Setelah port disamakan, kantor cabang (`testbab7`) menulis ke buku besar (`PostgreSQL`), lalu membalas `{"StatusServo":1}`.
 6. Kepala gudang yang rajin mengecek stok setiap 1 detik akan menemukan nilai baru, dan petugas loket memperbarui tulisan di layar.
 
 **Poin penting:** setelah tombol ditekan, layar **tidak langsung berubah**. Layar berubah setelah pengecekan berkala berikutnya menemukan nilai baru. Ini disengaja: yang ditampilkan selalu kondisi yang benar-benar tersimpan di database, bukan tebakan aplikasi. Kalau perintah gagal, layar tidak akan berbohong seolah berhasil.
@@ -164,8 +168,8 @@ Keuntungan konkretnya:
         v                                        |
 +------------------------------------------------------------------+
 |                      HTTP (services/)                             |
-|  ServoApiService  --->  Dio  --->  http://localhost:50001         |
-|  CardApiService   --->  Dio  --->  http://localhost:55000         |
+|  ServoApiService  --->  Dio  --->  http://127.0.0.1:55000         |
+|  CardApiService   --->  Dio  --->  http://127.0.0.1:50000         |
 +------------------------------------------------------------------+
         |                                        ^
         | JSON request                           | JSON response
@@ -186,7 +190,7 @@ AppProvider.getServoStatus()
              -> ServoStatusModel.fromJson(response.data)
          -> yield model
              -> StreamBuilder menerima snapshot.hasData == true
-             -> Text("Servo Status: ${snapshot.data!.result[0].srvStatus}")
+             -> Text("Servo Status: ${snapshot.data!.result.first.srvStatus}")
          -> Future.delayed(1 detik)
 ```
 
@@ -198,7 +202,7 @@ User tap tombol kanan
         -> AppProvider.changeServoStatus(status: "1")
             -> ServoApiService.writeServoStatus(status: "1")
                 -> Dio PUT /servo/update/1
-                    -> Gin: UpdateStatus -> UPDATE servo SET srv_status = 1
+                    -> Gin: UpdateStatus -> UPDATE servo SET ... = 1
                     -> Response {"StatusServo":1}
     (layar belum berubah)
     -> maksimal 1 detik kemudian, polling 5.2 berjalan
@@ -258,6 +262,14 @@ Urutannya:
 
 #### KODE:
 ```dart
+import 'dart:convert';
+
+ServoStatusModel getServoStatusModelFromJson(String str) =>
+    ServoStatusModel.fromJson(json.decode(str));
+
+String getServoStatusModelToJson(ServoStatusModel data) =>
+    json.encode(data.toJson());
+
 class ServoStatusModel {
   List<Result> result;
 
@@ -265,8 +277,14 @@ class ServoStatusModel {
 
   factory ServoStatusModel.fromJson(Map<String, dynamic> json) =>
       ServoStatusModel(
-        result: [for (final x in json["result"]) Result.fromJson(x)],
+        result: List<Result>.from(
+          json["result"].map((x) => Result.fromJson(x)),
+        ),
       );
+
+  Map<String, dynamic> toJson() => {
+    "result": List<dynamic>.from(result.map((x) => x.toJson())),
+  };
 }
 
 class Result {
@@ -277,6 +295,8 @@ class Result {
 
   factory Result.fromJson(Map<String, dynamic> json) =>
       Result(id: json["id"], srvStatus: json["srv_status"]);
+
+  Map<String, dynamic> toJson() => {"id": id, "srv_status": srvStatus};
 }
 ```
 
@@ -328,30 +348,29 @@ Struktur ini mengikuti persis bentuk JSON-nya. Kalau kamu menggabungkannya menja
   - `<String, dynamic>` berarti kuncinya selalu teks (`"result"`, `"id"`, `"srv_status"`), sedangkan nilainya `dynamic` (bisa angka, teks, list, atau apa saja). `dynamic` dipakai karena JSON tidak memberi tahu tipe sebelumnya.
 - **`=>`**: bentuk singkat, isi fungsi ada di sebelah kanan.
 
-**6. `result: [for (final x in json["result"]) Result.fromJson(x)]`**
+**6. `result: List<Result>.from(json["result"].map((x) => Result.fromJson(x)))`**
 
 Ini bagian paling padat, mari diurai:
 
 | Potongan | Arti |
 | :--- | :--- |
-| `[ ... ]` | Membuat list baru |
-| `for (final x in json["result"])` | *Collection-for*: mengulang setiap elemen di array JSON, menamainya `x` |
-| `Result.fromJson(x)` | Mengubah setiap `Map` mentah menjadi objek `Result` |
+| `json["result"]` | Array mentah dari JSON |
+| `.map((x) => Result.fromJson(x))` | Mengubah setiap `Map` mentah menjadi objek `Result` |
+| `List<Result>.from(...)` | Menyalin hasil `map` menjadi `List<Result>` dengan tipe yang benar |
 
-Bentuk ini setara dengan:
+`json["result"].map(...)` saja menghasilkan `Iterable<dynamic>`, bukan `List<Result>`. Karena field `result` bertipe `List<Result>`, hasilnya harus dikonversi. `List<Result>.from(...)` melakukan konversi itu sekaligus menyalin isinya.
+
+Bentuk yang setara, tetapi lebih panjang:
 
 ```dart
 List<Result> hasil = [];
 for (var x in json["result"]) {
   hasil.add(Result.fromJson(x));
 }
-// lalu
 ServoStatusModel(result: hasil)
 ```
 
-Versi panjang itu benar, tetapi butuh empat baris dan satu variabel sementara. *Collection-for* melakukannya dalam satu ekspresi, dan itulah yang dipakai di sini.
-
-**Kenapa bukan `json["result"].map(...).toList()`?** Itu juga sah, tetapi memerlukan `.toList()` di ujungnya, dan tipe hasil `.map()` adalah `Iterable<dynamic>` yang perlu dikonversi. *Collection-for* langsung menghasilkan `List<Result>` dengan tipe yang benar.
+Keduanya benar. Kode saat ini memakai `List<Result>.from(...)` karena itu yang dihasilkan generator (QuickType).
 
 **7. `class Result`**
 
@@ -376,27 +395,27 @@ Penerjemahan terjadi di dalam `fromJson`. Kalau kamu salah menulis, misalnya `Re
 
 Constructor untuk membuat satu baris servo secara manual. Berguna kalau nanti kamu ingin membuat data contoh untuk pengujian tanpa memanggil server.
 
-**10. Yang sengaja TIDAK ada di file ini**
+**10. Bagian generator dan `toJson` yang masih ada**
 
-| Yang dihapus | Alasan |
-| :--- | :--- |
-| `import 'dart:convert';` | Tidak dipakai lagi setelah fungsi encode/decode dihapus |
-| `getServoStatusModelFromJson(String str)` | Tidak ada pemanggil. `Dio` sudah melakukan `jsonDecode` sendiri sebelum data sampai ke `fromJson` |
-| `getServoStatusModelToJson(ServoStatusModel data)` | Sama, tidak ada pemanggil |
-| `Map<String, dynamic> toJson()` | Aplikasi hanya **menerima** JSON, tidak pernah mengirim balik objek servo |
+| Bagian | Dipakai aplikasi? | Keterangan |
+| :--- | :--- | :--- |
+| `import 'dart:convert';` | Tidak langsung | Hanya dibutuhkan oleh dua fungsi generator di bawahnya |
+| `getServoStatusModelFromJson(String str)` | Tidak | `Dio` sudah melakukan `jsonDecode` sebelum data sampai ke `fromJson` |
+| `getServoStatusModelToJson(ServoStatusModel data)` | Tidak | Aplikasi tidak pernah mengirim objek servo sebagai teks JSON |
+| `Map<String, dynamic> toJson()` | Tidak | Hanya dipanggil oleh `getServoStatusModelToJson` |
 
-Fungsi-fungsi itu adalah sisa generator kode. Menghapusnya memotong hampir setengah isi file tanpa mengubah perilaku aplikasi sama sekali. Kalau nanti kamu perlu mengirim data servo dalam bentuk teks JSON, tinggal tambahkan kembali.
+Keempatnya adalah sisa generator kode (QuickType). Menghapusnya memotong hampir setengah isi file tanpa mengubah perilaku aplikasi sama sekali. README ini mendokumentasikan kode apa adanya: bagian itu masih ada, tetapi tidak pernah dipanggil oleh kode aplikasi. Kalau nanti kamu perlu mengirim data servo dalam bentuk teks JSON, fungsi-fungsi itu sudah siap dipakai.
 
 **11. Apa yang terjadi kalau JSON tidak sesuai**
 
 | Kondisi JSON | Akibat |
 | :--- | :--- |
-| `{"result": []}` | Aman. `result` menjadi list kosong. Tetapi `home_page.dart` mengakses `result[0]`, sehingga akan `RangeError` |
+| `{"result": []}` | Aman. `result` menjadi list kosong, dan `home_page.dart` menampilkan `Servo status: no data` |
 | `{"result": null}` | Error `type 'Null' is not a subtype of type 'List<dynamic>'` |
 | `{"result": [{"id": 1}]}` | Error, karena `srv_status` tidak ada dan `srvStatus` bertipe `int` yang tidak boleh `null` |
 | `{"result": [{"id": "1", "srv_status": 0}]}` | Error, karena `id` dikirim sebagai teks padahal diminta `int` |
 
-Semua kegagalan di atas akan tertangkap oleh `StreamBuilder` sebagai `snapshot.hasError`, dan layar menampilkan pesan error koneksi. Pesan aslinya bisa dilihat di konsol debug.
+Tiga kegagalan di atas akan tertangkap oleh `StreamBuilder` sebagai `snapshot.hasError`, dan layar menampilkan teks yang diawali `[ERROR]: Failed to get servo status:` beserta isi error aslinya. Baris `[]` bukan kegagalan; ia menampilkan `Servo status: no data`.
 
 **12. Kalau kamu ingin tipe lebih longgar**
 
@@ -419,6 +438,14 @@ Dengan cara ini, `"1"` (teks) tetap bisa dibaca sebagai `1` (angka). Saya tidak 
 
 #### KODE:
 ```dart
+import 'dart:convert';
+
+CardBridgeModel cardBridgeModelFromJson(String str) =>
+    CardBridgeModel.fromJson(json.decode(str));
+
+String cardBridgeModelToJson(CardBridgeModel data) =>
+    json.encode(data.toJson());
+
 class CardBridgeModel {
   List<Result> result;
 
@@ -426,8 +453,14 @@ class CardBridgeModel {
 
   factory CardBridgeModel.fromJson(Map<String, dynamic> json) =>
       CardBridgeModel(
-        result: [for (final x in json["result"]) Result.fromJson(x)],
+        result: List<Result>.from(
+          json["result"].map((x) => Result.fromJson(x)),
+        ),
       );
+
+  Map<String, dynamic> toJson() => {
+    "result": List<dynamic>.from(result.map((x) => x.toJson())),
+  };
 }
 
 class Result {
@@ -436,6 +469,8 @@ class Result {
   Result({required this.id});
 
   factory Result.fromJson(Map<String, dynamic> json) => Result(id: json["id"]);
+
+  Map<String, dynamic> toJson() => {"id": id};
 }
 ```
 
@@ -493,7 +528,7 @@ factory Result.fromJson(Map<String, dynamic> json) {
 
 `HomePage` langsung membaca `snapshot.data!.result` dan mengulanginya. Kalau backend mengembalikan `{"result": null}`, aplikasi akan error.
 
-Perbaikan untuk hal ini **tidak** dilakukan di Flutter, melainkan di backend Go:
+Perbaikan untuk hal ini **tidak** dilakukan di Flutter, melainkan di backend Go. Bentuk yang disarankan:
 
 ```go
 result = []entities.Card{} // list kosong, bukan nil
@@ -508,9 +543,9 @@ Model ini tidak memeriksa format UID. Kalau database berisi entri aneh seperti `
 
 Validasi sebaiknya dilakukan di backend saat `POST /card/input/:id`, misalnya dengan regex `^[0-9A-Fa-f]{8}$`. Dengan begitu, semua klien (Flutter, Postman, alat uji lain) ikut terlindungi tanpa perlu menulis aturan yang sama berulang kali.
 
-**6. Kenapa tidak ada `toJson()`**
+**6. `toJson()` ada, tetapi tidak dipakai**
 
-Sama seperti model servo: aplikasi hanya menerima data kartu, tidak pernah mengirim balik. Perintah hapus hanya mengirim UID sebagai bagian dari URL, bukan sebagai body JSON.
+Sama seperti model servo: aplikasi hanya menerima data kartu, tidak pernah mengirim balik. Perintah hapus hanya mengirim UID sebagai bagian dari URL, bukan sebagai body JSON. `toJson()` dan dua fungsi generator di atasnya tetap ada di file karena merupakan sisa generator, tetapi tidak ada pemanggilnya dari kode aplikasi.
 
 **7. Kalau nanti butuh mendaftarkan kartu dari aplikasi**
 
@@ -525,17 +560,17 @@ Model ini sudah siap dipakai, karena `POST /card/input/:id` membalas `{"id":"...
 #### KODE:
 ```dart
 import 'package:bab8/models/servo_status_model.dart';
+
 import 'package:dio/dio.dart';
 
 class ServoApiService {
   final dio = Dio();
-  final servoControllerUrl = "http://localhost:50001"; // SESUAIKAN DENGAN IP PC DAN **PORT** YANG DIGUNAKAN PADA BAB 7
+  final servoControllerUrl = "http://127.0.0.1:55000";
 
   Future<ServoStatusModel> getServoStatus() async {
     final response = await dio.get("$servoControllerUrl/servo/status");
     return ServoStatusModel.fromJson(response.data);
   }
-
   Future writeServoStatus({required String status}) async =>
       (await dio.put("$servoControllerUrl/servo/update/$status")).data;
 }
@@ -570,10 +605,19 @@ Class tanpa state yang berubah. Setiap method-nya adalah operasi mandiri. Tidak 
 
 **Kesalahan yang pernah ada**: versi lama memanggil `ServoApiService()` di setiap method, sehingga objek service dan `Dio` baru dibuat setiap kali polling berjalan. Tidak menyebabkan crash, tetapi boros dan menyulitkan ketika nanti `Dio` diberi header atau timeout, karena setiap instance harus dikonfigurasi ulang.
 
-**5. `final servoControllerUrl = "http://localhost:50001";`**
+**5. `final servoControllerUrl = "http://127.0.0.1:55000";`**
 
 - **Basis URL** backend servo. Dipisah dari path supaya mudah diganti.
-- Komentar di ujungnya adalah pengingat untuk mengubah `localhost` menjadi IP LAN PC ketika aplikasi dijalankan di perangkat fisik.
+- **`127.0.0.1`** sama dengan `localhost`: alamat mesin tempat aplikasi berjalan. Untuk HP fisik, ganti dengan IP LAN PC (lihat poin 13).
+- Tidak ada komentar di baris ini pada kode sekarang. Kalau kamu menyalin contoh dari internet, biasanya ada komentar pengingat untuk menyesuaikan IP dan port; di sini komentar itu tidak ikut tersalin.
+
+**Port `55000` di baris ini belum cocok dengan backend servo.** `testbab7/main.go` memakai `:50001`, sedangkan `testbab6` (backend kartu) memakai `:55000`. Jadi angka ini menunjuk ke server yang salah. Ubah menjadi:
+
+```dart
+final servoControllerUrl = "http://127.0.0.1:50001";
+```
+
+Yang menentukan port adalah baris `Run(":50001")` di `main.go` proyek `testbab7`. Flutter dan Go tidak saling memberi tahu; satu-satunya penghubung adalah angka yang kamu tulis di dua tempat itu.
 
 **Kenapa `http://` dan bukan `https://`?**
 
@@ -597,7 +641,7 @@ Versi lama file ini memakai `https://` dan inilah salah satu penyebab aplikasi t
 | :--- | :--- |
 | `await` | Tunggu sampai request selesai. Selama menunggu, UI tetap responsif |
 | `dio.get(...)` | Mengirim HTTP GET |
-| `"$servoControllerUrl/servo/status"` | *String interpolation*: menggabungkan variabel dengan teks. Hasilnya `http://localhost:50001/servo/status` |
+| `"$servoControllerUrl/servo/status"` | *String interpolation*: menggabungkan variabel dengan teks. Hasilnya `http://127.0.0.1:55000/servo/status` (port backend servo yang benar `50001`) |
 | `response` | Objek `Response` dari Dio, berisi `statusCode`, `data`, `headers` |
 
 Kalau server mati, `await` ini akan **melempar exception**, bukan mengembalikan nilai kosong. Exception itulah yang naik ke stream dan akhirnya ditangkap `snapshot.hasError`.
@@ -615,7 +659,7 @@ Ini method yang paling padat, mari diurai dari dalam ke luar:
 
 | Lapisan | Isi | Arti |
 | :--- | :--- | :--- |
-| Paling dalam | `"$servoControllerUrl/servo/update/$status"` | Membentuk URL, misal `http://localhost:50001/servo/update/1` |
+| Paling dalam | `"$servoControllerUrl/servo/update/$status"` | Membentuk URL, misal `http://127.0.0.1:55000/servo/update/1` |
 | | `dio.put(...)` | Mengirim HTTP PUT |
 | | `await ...` | Menunggu selesai |
 | | `(await ...).data` | Mengambil isi respons saja |
@@ -672,28 +716,30 @@ Versi kedua mengubah pesan, jadi ada gunanya. Karena proyek ini tidak butuh pesa
 
 | Method di kode | HTTP | URL lengkap | Dipakai oleh |
 | :--- | :--- | :--- | :--- |
-| `getServoStatus()` | GET | `http://localhost:50001/servo/status` | Polling setiap 1 detik |
-| `writeServoStatus(status:)` | PUT | `http://localhost:50001/servo/update/{status}` | Tombol kiri dan kanan |
+| `getServoStatus()` | GET | `http://127.0.0.1:55000/servo/status` | Polling setiap 1 detik |
+| `writeServoStatus(status:)` | PUT | `http://127.0.0.1:55000/servo/update/{status}` | Tombol kiri dan kanan |
+
+Alamat di tabel ini adalah isi kode sekarang. Backend servo yang benar berjalan di `:50001`, jadi ganti `55000` menjadi `50001` sebelum menjalankan aplikasi.
 
 **12. Cara menguji file ini tanpa Flutter**
 
 Kalau aplikasi menampilkan error, uji backend dulu dengan `curl`:
 
 ```bash
-curl http://localhost:50001/servo/status
+curl http://127.0.0.1:55000/servo/status
 ```
 
-Kalau ini menghasilkan JSON, berarti masalahnya ada di Flutter (URL salah, atau server belum dijalankan ulang setelah diubah). Kalau gagal, masalahnya di backend.
+Kalau ini menghasilkan JSON, berarti masalahnya ada di Flutter (URL salah, atau server belum dijalankan ulang setelah diubah). Kalau gagal, masalahnya di backend. Ingat: backend servo yang benar ada di `:50001`, jadi `curl` ke `:55000` hanya berhasil kalau kamu sudah memindahkan port backend ke sana.
 
 **13. Cara mengganti alamat untuk perangkat fisik**
 
 | Tempat aplikasi berjalan | Alamat yang benar |
 | :--- | :--- |
-| Chrome / Edge | `http://localhost:50001` |
-| Windows desktop | `http://localhost:50001` |
-| Emulator Android | `http://10.0.2.2:50001` |
-| HP Android fisik | `http://192.168.1.50:50001` (IP LAN PC) |
-| Emulator iOS | `http://localhost:50001` |
+| Chrome / Edge | `http://127.0.0.1:55000` |
+| Windows desktop | `http://127.0.0.1:55000` |
+| Emulator Android | `http://10.0.2.2:55000` |
+| HP Android fisik | `http://192.168.1.50:55000` (IP LAN PC) |
+| Emulator iOS | `http://127.0.0.1:55000` |
 
 Alasan `10.0.2.2`: di dalam emulator Android, `localhost` menunjuk ke emulator itu sendiri, bukan ke PC yang menjalankan emulator. `10.0.2.2` adalah alamat khusus yang disediakan emulator untuk menunjuk ke PC host.
 
@@ -710,15 +756,14 @@ import 'package:dio/dio.dart';
 
 class CardApiService {
   final dio = Dio();
-  final cardBridgeUrl = "http://localhost:55000"; // SESUAIKAN DENGAN IP PC DAN **PORT** YANG DIGUNAKAN PADA BAB 6
+  final cardControllerUrl = "http://127.0.0.1:50000";
 
   Future<CardBridgeModel> getUid() async {
-    final response = await dio.get("$cardBridgeUrl/cards");
+    final response = await dio.get("$cardControllerUrl/cards");
     return CardBridgeModel.fromJson(response.data);
   }
-
   Future deleteCard({required String idCard}) async =>
-      (await dio.delete("$cardBridgeUrl/card/delete/$idCard")).data;
+      (await dio.delete("$cardControllerUrl/card/delete/$idCard")).data;
 }
 ```
 
@@ -732,12 +777,12 @@ Kedua file service dibangun dengan pola yang identik: satu instance `Dio`, satu 
 - Mudah ditambah: endpoint baru cukup menyalin pola.
 - Mudah diperbaiki: bug pada pola `await`/parsing bisa diperbaiki di kedua file dengan cara yang sama.
 
-**2. `final cardBridgeUrl = "http://localhost:55000";`**
+**2. `final cardControllerUrl = "http://127.0.0.1:50000";`**
 
-| Backend | Port | Kenapa beda |
-| :--- | :--- | :--- |
-| `testbab6` (kartu) | `55000` | Kode `testbab6/main.go` memakai `:55000` |
-| `testbab7` (servo) | `50001` | Kode `testbab7/main.go` memakai `:50001` |
+| Backend | Port backend | Port di kode Flutter | Cocok? |
+| :--- | :--- | :--- | :--- |
+| `testbab6` (kartu) | `55000` | `50000` | Belum |
+| `testbab7` (servo) | `50001` | `55000` (di service servo) | Belum |
 
 **Kenapa port HTTP wajib berbeda?** Karena satu port hanya bisa dipakai satu proses pada satu waktu. Kalau dua server mencoba `:50001` bersamaan, yang kedua akan gagal start:
 
@@ -747,7 +792,7 @@ listen tcp :50001: bind: Only one usage of each socket address (protocol/network
 
 **Kenapa port PostgreSQL (5432) boleh sama?** Karena yang memiliki port adalah **server** PostgreSQL, bukan database-nya. Satu server Postgres melayani banyak database sekaligus; database dipilih lewat parameter `dbname`, bukan lewat port.
 
-**Catatan tentang angka `50000`:** README lama `testbab6` menulis port `50000`, tetapi kode `testbab6/main.go` yang sebenarnya memakai `55000`. Yang mengikat adalah kodenya, bukan dokumentasinya. Karena itu URL di Flutter memakai `55000`.
+**Catatan tentang angka `50000`:** kode Flutter sekarang memakai `50000`, sedangkan `testbab6/main.go` memakai `:55000`. Yang mengikat adalah kode Go-nya, bukan dokumentasi. Ganti baris di `card_api_services.dart` menjadi `http://127.0.0.1:55000` agar aplikasi bisa membaca daftar kartu.
 
 **3. `import 'package:bab8/models/card_bridge_model.dart';`**
 
@@ -759,7 +804,7 @@ Mengimpor model yang tepat. **Kesalahan umum**: tertukar dengan `servo_status_mo
 | :--- | :--- |
 | `Future<CardBridgeModel>` | Hasil akhirnya model kartu |
 | `getUid()` | Nama method, mengikuti nama field di database |
-| `dio.get("$cardBridgeUrl/cards")` | GET ke `http://localhost:55000/cards` |
+| `dio.get("$cardControllerUrl/cards")` | GET ke `http://127.0.0.1:50000/cards` |
 | `CardBridgeModel.fromJson(response.data)` | Ubah `Map` menjadi objek |
 
 **Kenapa path-nya `/cards` (jamak) padahal isinya daftar?** Karena route Go-nya memang `/cards`:
@@ -774,7 +819,7 @@ router.GET("/cards", controllers.GetCards)
 | :--- | :--- |
 | `{required String idCard}` | Named parameter wajib |
 | `dio.delete(...)` | Mengirim HTTP DELETE |
-| `"$cardBridgeUrl/card/delete/$idCard"` | Path parameter, sesuai route Go `/card/delete/:id` |
+| `"$cardControllerUrl/card/delete/$idCard"` | Path parameter, sesuai route Go `/card/delete/:id` |
 | `(await ...).data` | Isi respons, misalnya `{"message":"...","id":"..."}` |
 
 **Kenapa nama parameternya `idCard`, bukan `uid`?** Mengikuti nama parameter di repository Go (`idCard`). Yang penting konsisten di dalam satu lapisan. `AppProvider` menerjemahkannya: parameter publiknya bernama `uid`, lalu memanggil service dengan `idCard:`.
@@ -783,8 +828,10 @@ router.GET("/cards", controllers.GetCards)
 
 | Method di kode | HTTP | URL lengkap | Dipakai oleh |
 | :--- | :--- | :--- | :--- |
-| `getUid()` | GET | `http://localhost:55000/cards` | Polling setiap 2 detik |
-| `deleteCard(idCard:)` | DELETE | `http://localhost:55000/card/delete/{uid}` | Ikon sampah di tiap baris |
+| `getUid()` | GET | `http://127.0.0.1:50000/cards` | Polling setiap 2 detik |
+| `deleteCard(idCard:)` | DELETE | `http://127.0.0.1:50000/card/delete/{uid}` | Ikon sampah di tiap baris |
+
+Sama seperti service servo, alamat di tabel ini adalah isi kode sekarang. Backend kartu berjalan di `:55000`, jadi ganti `50000` menjadi `55000` sebelum menjalankan aplikasi.
 
 **7. Endpoint yang TIDAK ada di file ini**
 
@@ -796,7 +843,7 @@ Kalau nanti butuh menambah kartu dari aplikasi, cukup tambah satu method:
 
 ```dart
 Future insertCard({required String idCard}) async =>
-    (await dio.post("$cardBridgeUrl/card/input/$idCard")).data;
+    (await dio.post("$cardControllerUrl/card/input/$idCard")).data;
 ```
 
 Tidak ada perubahan lain yang diperlukan: route Go sudah tersedia, dan model balasannya sama.
@@ -1458,13 +1505,15 @@ class _HomePageState extends State<HomePage> {
             stream: servoStream,
             builder: (context, snapshot) {
               if (snapshot.hasError) {
-                return const Text(
-                  "[ERROR]: Connection Error. Failed to get servo status",
+                return Text(
+                  "[ERROR]: Failed to get servo status: ${snapshot.error}",
                 );
               }
               if (!snapshot.hasData) return const CircularProgressIndicator();
+              final servo = snapshot.data!.result;
+              if (servo.isEmpty) return const Text("Servo status: no data");
               return Text(
-                "Servo Status: ${snapshot.data!.result[0].srvStatus}",
+                "Servo Status: ${servo.first.srvStatus}",
                 style: const TextStyle(fontSize: 20),
               );
             },
@@ -1727,13 +1776,15 @@ StreamBuilder(
   stream: servoStream,
   builder: (context, snapshot) {
     if (snapshot.hasError) {
-      return const Text(
-        "[ERROR]: Connection Error. Failed to get servo status",
+      return Text(
+        "[ERROR]: Failed to get servo status: ${snapshot.error}",
       );
     }
     if (!snapshot.hasData) return const CircularProgressIndicator();
+    final servo = snapshot.data!.result;
+    if (servo.isEmpty) return const Text("Servo status: no data");
     return Text(
-      "Servo Status: ${snapshot.data!.result[0].srvStatus}",
+      "Servo Status: ${servo.first.srvStatus}",
       style: const TextStyle(fontSize: 20),
     );
   },
@@ -1744,15 +1795,16 @@ StreamBuilder(
 
 Widget yang mendengarkan sebuah `Stream`, lalu memanggil `builder` setiap kali ada data baru, error, atau saat stream selesai. Kamu tidak perlu `setState` sendiri; `StreamBuilder` yang mengurusnya.
 
-**2. Tiga kondisi yang ditangani**
+**2. Empat kondisi yang ditangani**
 
 | Kondisi | Cek | Yang ditampilkan |
 | :--- | :--- | :--- |
-| Error | `snapshot.hasError` | Teks pesan error |
+| Error | `snapshot.hasError` | Teks error, ditambah isi `snapshot.error` |
 | Belum ada data | `!snapshot.hasData` | `CircularProgressIndicator` (spinner) |
-| Ada data | sisanya | Teks status servo |
+| Data ada, list kosong | `servo.isEmpty` | `Servo status: no data` |
+| Data ada, list berisi | sisanya | Teks status servo |
 
-**3. `snapshot.data!.result[0].srvStatus`**
+**3. `snapshot.data!.result` dan `servo.first.srvStatus`**
 
 Diurai dari kiri ke kanan:
 
@@ -1761,26 +1813,17 @@ Diurai dari kiri ke kanan:
 | `snapshot.data` | Objek `ServoStatusModel?`, boleh `null` |
 | `!` | "Saya yakin ini bukan null." Kalau salah, crash |
 | `.result` | `List<Result>` |
-| `[0]` | Ambil elemen pertama |
-| `.srvStatus` | Ambil field `srvStatus` (hasil pemetaan dari `srv_status`) |
+| `final servo` | Variabel lokal, hanya untuk mempersingkat |
+| `servo.isEmpty` | Cek apakah daftar kosong sebelum mengambil elemen |
+| `.first` | Ambil elemen pertama |
 
-**Kenapa `!` aman di sini?** Karena baris sebelumnya sudah memastikan `snapshot.hasData` bernilai `true`. Kalau `hasData` benar, `data` pasti bukan `null`. Ini pola standar, tetapi tetap rapuh terhadap satu kasus: **daftar kosong**. Kalau `result` berisi `[]`, `result[0]` melempar `RangeError`.
+**Kenapa `!` aman di sini?** Karena baris sebelumnya sudah memastikan `snapshot.hasData` bernilai `true`. Kalau `hasData` benar, `data` pasti bukan `null`. `first` juga aman karena `servo.isEmpty` sudah dicek tepat sebelumnya.
 
-**4. Kelemahan yang perlu diketahui: daftar kosong**
+**4. Daftar kosong sudah ditangani**
 
-Backend `testbab7` mengembalikan `{"result": []}` kalau tabel `servo` kosong. Dalam kondisi itu, aplikasi akan menampilkan layar merah dengan pesan `RangeError (index): Index out of range: no indices are valid: 0`.
+Backend `testbab7` bisa mengembalikan `{"result": []}` kalau tabel `servo` kosong. Kode sekarang tidak mengakses `result[0]` langsung. Dia memeriksa `servo.isEmpty` lebih dulu, lalu menampilkan `Servo status: no data`. Tidak ada `RangeError`, dan layar tetap memberi tahu user bahwa data servo belum ada.
 
-Perbaikan minimal, satu baris:
-
-```dart
-final rows = snapshot.data!.result;
-return Text(
-  rows.isEmpty ? "Servo belum terdaftar" : "Servo Status: ${rows.first.srvStatus}",
-  style: const TextStyle(fontSize: 20),
-);
-```
-
-Saya tidak menerapkannya karena tabel `servo` di database proyek ini sudah berisi baris `(1, 0)` sejak migrasi, dan struktur kode yang ada tidak boleh diubah. Tetapi kalau kamu memakai database kosong, ini akan langsung terlihat.
+Kalau kamu ingin pesan yang lebih jelas, ganti teks itu menjadi `"Servo belum terdaftar"`. Perubahannya hanya satu string, bukan logika.
 
 **5. Kenapa spinner, bukan teks kosong**
 
@@ -1837,9 +1880,9 @@ Expanded(
 ),
 ```
 
-**1. Empat kondisi, bukan tiga**
+**1. Empat kondisi yang ditangani**
 
-Berbeda dari `StreamBuilder` servo, yang ini punya kondisi tambahan: **daftar kosong**. Ini penting karena `ListView` dengan nol item akan tampil sebagai area kosong tanpa penjelasan.
+Sama seperti `StreamBuilder` servo, yang ini juga menangani daftar kosong. Bedanya, pesan untuk daftar kartu kosong adalah "Belum ada kartu terdaftar", sedangkan untuk servo "Servo status: no data". Ini penting karena `ListView` dengan nol item akan tampil sebagai area kosong tanpa penjelasan.
 
 | Kondisi | Yang tampil |
 | :--- | :--- |
@@ -2293,13 +2336,16 @@ Aplikasi Flutter tidak berguna sendirian. Dia butuh dua backend dan satu databas
 
 ```text
 1. Nyalakan PostgreSQL (port 5432)
-2. Jalankan testbab6  -> http://localhost:55000  (database mcsbab6)
-3. Jalankan testbab7  -> http://localhost:50001  (database testbab7)
-4. Uji kedua backend dengan curl atau browser
-5. Baru jalankan Flutter
+2. Jalankan testbab6  -> http://127.0.0.1:55000  (database mcsbab6)
+3. Jalankan testbab7  -> http://127.0.0.1:50001  (database testbab7)
+4. Samakan dua URL di lib/services/ dengan port di atas
+5. Uji kedua backend dengan curl atau browser
+6. Baru jalankan Flutter
 ```
 
 **Kenapa urutannya begitu?** Karena Flutter langsung melakukan polling begitu halaman dibuka. Kalau backend belum siap, stream akan error pada putaran pertama, dan (seperti dijelaskan di 6.5) stream itu berhenti permanen. Kamu harus me-restart aplikasi setelah backend hidup.
+
+**Langkah 4 tidak boleh dilewat.** Kode Flutter sekarang menembak `:50000` untuk kartu dan `:55000` untuk servo, sedangkan backend berjalan di `:55000` dan `:50001`. Tanpa langkah ini, aplikasi akan menampilkan pesan error walaupun kedua server hidup.
 
 ### 7.2 Perintah per Komponen
 
@@ -2327,11 +2373,13 @@ go run main.go
 
 Harus muncul log bahwa server berjalan di `:50001`.
 
+> Kalau `go run` gagal atau `curl` menghasilkan bentuk JSON yang tidak cocok dengan model (misalnya kunci `ID` bukan `id`), itu masalah proyek backend, bukan bab8. Perbaiki di proyek Go masing-masing sebelum melanjutkan.
+
 **Langkah 4: uji backend**
 
 ```bash
-curl http://localhost:55000/cards
-curl http://localhost:50001/servo/status
+curl http://127.0.0.1:55000/cards
+curl http://127.0.0.1:50001/servo/status
 ```
 
 Kalau keduanya mengembalikan JSON berisi `result`, backend siap. Kalau tidak, jangan lanjut ke Flutter: masalahnya bukan di Flutter.
@@ -2348,11 +2396,11 @@ flutter run -d chrome
 
 ### 7.3 Tabel Port dan Alamat
 
-| Komponen | Port | Alamat dari Flutter | Database |
+| Komponen | Port backend | Alamat di kode Flutter | Database |
 | :--- | :--- | :--- | :--- |
 | PostgreSQL | `5432` | tidak diakses langsung | `mcsbab6`, `testbab7` |
-| `testbab6` (kartu) | `55000` | `http://localhost:55000` | `mcsbab6` |
-| `testbab7` (servo) | `50001` | `http://localhost:50001` | `testbab7` |
+| `testbab6` (kartu) | `55000` | `http://127.0.0.1:50000` (belum cocok) | `mcsbab6` |
+| `testbab7` (servo) | `50001` | `http://127.0.0.1:55000` (belum cocok) | `testbab7` |
 
 **Kenapa port HTTP harus berbeda, sedangkan port database boleh sama?**
 
@@ -2367,7 +2415,7 @@ Dua server Go adalah dua proses berbeda, jadi mereka butuh dua port berbeda.
 | File | Baris | Ganti menjadi |
 | :--- | :--- | :--- |
 | `lib/services/servo_api_services.dart` | `servoControllerUrl` | `http://192.168.x.x:50001` |
-| `lib/services/card_api_services.dart` | `cardBridgeUrl` | `http://192.168.x.x:55000` |
+| `lib/services/card_api_services.dart` | `cardControllerUrl` | `http://192.168.x.x:55000` |
 
 Ganti `192.168.x.x` dengan IP LAN PC. Cek dengan `ipconfig` di Windows. Pastikan HP dan PC berada di jaringan yang sama, dan firewall Windows mengizinkan koneksi masuk ke kedua port itu.
 
@@ -2377,7 +2425,7 @@ Gunakan `10.0.2.2`, bukan `localhost`:
 
 ```dart
 final servoControllerUrl = "http://10.0.2.2:50001";
-final cardBridgeUrl = "http://10.0.2.2:55000";
+final cardControllerUrl = "http://10.0.2.2:55000";
 ```
 
 Alasannya: `10.0.2.2` adalah alamat khusus yang disediakan emulator Android untuk menunjuk ke PC host. `localhost` di dalam emulator adalah emulator itu sendiri.
@@ -2412,10 +2460,11 @@ Untuk Chrome dan Windows, dua hal ini tidak diperlukan. Saya belum menambahkanny
 
 | Gejala di layar | Kemungkinan penyebab | Cara memastikan |
 | :--- | :--- | :--- |
-| Teks `[ERROR]: Connection Error. Failed to get servo status` | `testbab7` mati, atau port salah | `curl http://localhost:50001/servo/status` |
-| Teks `[ERROR]: Connection Error. Failed to get ID` | `testbab6` mati, atau port salah | `curl http://localhost:55000/cards` |
+| Teks `[ERROR]: Failed to get servo status: ...` | `testbab7` mati, port salah, atau URL di service tidak cocok | `curl http://127.0.0.1:50001/servo/status` |
+| Teks `[ERROR]: Connection Error. Failed to get ID` | `testbab6` mati, port salah, atau URL di service tidak cocok | `curl http://127.0.0.1:55000/cards` |
+| Semua request error padahal kedua server hidup | URL di `lib/services/` tidak cocok dengan port backend (kode: kartu `50000`, servo `55000`) | `curl` port backend, lalu baca dua file `services/` |
 | Spinner tidak berhenti | Belum ada respons, atau respons tidak sesuai bentuk model | Lihat tab Network di DevTools |
-| `RangeError (index): Index out of range` | Tabel `servo` kosong, `result` berisi `[]` | `SELECT * FROM servo;` |
+| Teks `Servo status: no data` | Tabel `servo` kosong, `result` berisi `[]` | `SELECT * FROM servo;` |
 | `type 'Null' is not a subtype of type 'List<dynamic>'` | Backend mengirim `"result": null` | Cek respons curl |
 | `type 'String' is not a subtype of type 'int'` | Kolom dikirim sebagai teks padahal model minta angka | Cek tag JSON di entity Go |
 | `HandshakeException: WRONG_VERSION_NUMBER` | URL memakai `https://` padahal server HTTP | Periksa baris URL di service |
@@ -2441,17 +2490,21 @@ Saat ada masalah, periksa dari lapisan paling bawah ke atas. Ini menghemat waktu
 
 **Prinsipnya:** kalau `curl` berhasil tetapi Flutter gagal, masalahnya pasti di Flutter (alamat, parsing, atau tipe data). Kalau `curl` gagal, jangan sentuh Flutter sama sekali.
 
-### 8.3 Tiga Kesalahan yang Paling Sering Terjadi di Proyek Ini
+### 8.3 Empat Kesalahan yang Paling Sering Terjadi di Proyek Ini
 
-**1. `https://` alih-alih `http://`**
+**1. Port di `lib/services/` tidak cocok dengan backend**
+
+Ini yang paling sering terjadi pada kode sekarang. `card_api_services.dart` menembak `:50000`, padahal `testbab6` berjalan di `:55000`. `servo_api_services.dart` menembak `:55000`, padahal `testbab7` berjalan di `:50001`. Gejalanya persis sama dengan "server mati": error koneksi, padahal `curl` ke port yang benar berhasil. Periksa dua file itu lebih dulu sebelum menuduh backend.
+
+**2. `https://` alih-alih `http://`**
 
 Backend Gin dijalankan dengan `.Run(":50001")` tanpa sertifikat. Itu berarti HTTP biasa. Versi lama file service memakai `https://`, dan itulah penyebab paling umum layar menampilkan error koneksi.
 
-**2. `localhost` di emulator atau HP**
+**3. `localhost` di emulator atau HP**
 
 Sudah dijelaskan di 7.4 dan 7.5. Ini kesalahan yang sangat umum dan gejalanya sama persis dengan "server mati".
 
-**3. Backend belum dijalankan ulang setelah diubah**
+**4. Backend belum dijalankan ulang setelah diubah**
 
 `go run main.go` mengompilasi ulang setiap kali dijalankan, tetapi kalau proses lama masih hidup di port yang sama, proses baru akan gagal start dengan:
 
@@ -2463,63 +2516,42 @@ Matikan proses lama dulu, baru jalankan yang baru.
 
 ---
 
-## 📝 9. Catatan Perbaikan yang Dilakukan
+## 📝 9. Catatan Kondisi Kode Saat Ini
 
-Bagian ini mencatat apa yang berubah dari versi awal proyek, dan alasannya. Berguna kalau kamu membandingkan dengan kode lama.
+Bagian ini merangkum keadaan `lib/` apa adanya, supaya kamu tahu mana yang sudah rapi dan mana yang masih perlu disesuaikan. Isinya bukan daftar "perbaikan yang sudah dilakukan", melainkan potret file yang sekarang ada.
 
-### 9.1 Ringkasan Perubahan Flutter
+### 9.1 Ringkasan Kondisi per File
 
-| No | File | Perubahan | Alasan |
-| :--- | :--- | :--- | :--- |
-| 1 | `services/servo_api_services.dart` | `https://localhost:50000` menjadi `http://localhost:50001` | Server HTTP, dan port yang benar adalah `50001` |
-| 2 | `services/card_api_services.dart` | `https://localhost:50001` menjadi `http://localhost:55000` | Server HTTP, dan port kartu adalah `55000` |
-| 3 | `provider/app_provider.dart` | Tambah `yield` pada kedua stream | Tanpa `yield`, stream tidak pernah mengirim data |
-| 4 | `provider/app_provider.dart` | Service dibuat sekali sebagai field `final` | Sebelumnya objek baru dibuat setiap pemanggilan |
-| 5 | `provider/app_provider.dart` | Hapus `notifyListeners()` di dalam loop | Tidak ada pendengar, dan memicu rebuild berulang |
-| 6 | `provider/app_provider.dart` | Tipe `Stream` diberi parameter (`Stream<ServoStatusModel>`) | Kehilangan pengecekan tipe |
-| 7 | `provider/app_provider.dart` | Hapus field `servoStatus` bertipe `String` | Duplikasi data dengan `servoStatusModel` |
-| 8 | `screens/home_page.dart` | Stream dipindah ke field `late final` | Sebelumnya dibuat di `build()`, request menumpuk |
-| 9 | `screens/home_page.dart` | Tambah cek `cards.isEmpty` | Daftar kosong tampil sebagai area kosong tanpa penjelasan |
-| 10 | `screens/home_page.dart` | Tambah `tooltip` pada `IconButton` | Ikon saja tidak terbaca pembaca layar |
-| 11 | `widget/custom_servo_button.dart` | Field diberi `final` | Aturan `@immutable`, dan agar bisa `const` |
-| 12 | `widget/custom_servo_button.dart` | `Function()` menjadi `VoidCallback` | Tipe terlalu longgar, kesalahan tidak terdeteksi |
-| 13 | `widget/custom_servo_button.dart` | Dua blok `ElevatedButton` menjadi helper `_button()` | Menghilangkan duplikasi |
-| 14 | `models/servo_status_model.dart` | Hapus `dart:convert`, `toJson`, dan dua fungsi generator | Tidak ada pemanggil |
-| 15 | `models/card_bridge_model.dart` | Hapus `dart:convert`, `toJson`, dan dua fungsi generator | Tidak ada pemanggil |
-| 16 | `services/servo_api_services.dart` | Hapus `try/catch` yang hanya `rethrow` | Tidak mengubah apa pun, hanya menambah baris |
-| 17 | `services/card_api_services.dart` | Hapus `try/catch` yang hanya `rethrow` | Sama |
-| 18 | `provider/app_provider.dart` | Hapus import yang tidak dipakai | Kebersihan kode |
-
-**Yang tidak diubah:** nama folder, nama file, nama class, nama method, nama field, struktur widget, dan warna. Semua tetap seperti aslinya.
-
-### 9.2 Perubahan di Sisi Backend (ringkas)
-
-Perbaikan backend dibahas lengkap di README proyek `testbab6` dan `testbab7`. Yang berdampak langsung ke Flutter:
-
-| Backend | Perbaikan | Dampak ke Flutter |
+| File | Kondisi sekarang | Catatan |
 | :--- | :--- | :--- |
-| `testbab6` | Tag JSON `json: "id"` menjadi `json:"id"` | Sebelumnya JSON berisi `ID`, Flutter membaca `id` dan mendapat `null` |
-| `testbab6` | `result` diinisialisasi sebagai slice kosong | Sebelumnya `null`, Flutter error saat mengulang daftar |
-| `testbab7` | `package testbab7` menjadi `package main` | Sebelumnya tidak bisa dikompilasi |
-| `testbab7` | Nama driver `"posgres"` menjadi `"postgres"` | Sebelumnya gagal konek database |
-| `testbab7` | `INTERGER` menjadi `INTEGER` di migrasi | Sebelumnya migrasi gagal |
-| `testbab7` | Kolom `srv_status` disamakan dengan database | Sebelumnya model dan database tidak cocok |
+| `services/servo_api_services.dart` | `servoControllerUrl = "http://127.0.0.1:55000"` | Backend `testbab7` berjalan di `:50001`, jadi belum cocok |
+| `services/card_api_services.dart` | `cardControllerUrl = "http://127.0.0.1:50000"` | Backend `testbab6` berjalan di `:55000`, jadi belum cocok |
+| `models/servo_status_model.dart` | `dart:convert`, dua fungsi generator, dan `toJson()` masih ada | Tidak dipanggil dari `lib/`; tidak mengganggu |
+| `models/card_bridge_model.dart` | `dart:convert`, dua fungsi generator, dan `toJson()` masih ada | Sama, tidak dipanggil |
+| `provider/app_provider.dart` | `yield` ada, service disimpan sebagai field `final`, tipe `Stream<T>` lengkap, tanpa `notifyListeners()` | Sudah sesuai pola yang dijelaskan di 6.5 |
+| `widget/custom_servo_button.dart` | Semua field `final`, callback `VoidCallback`, helper `_button()` | Sudah sesuai pola yang dijelaskan di 6.6 |
+| `screens/home_page.dart` | Stream disimpan di `late final`, ada cek `cards.isEmpty` dan `servo.isEmpty`, error menyertakan `snapshot.error` | Tidak ada lagi akses `result[0]` tanpa pengecekan |
+| `main.dart` | `ChangeNotifierProvider` di atas `MaterialApp`, `HomePage` sebagai `home` | Sudah sesuai |
+| `test/widget_test.dart` | Masih test counter bawaan template | `flutter test` gagal |
 
-### 9.3 Yang Masih Diketahui Belum Diperbaiki
+**Yang tidak diubah:** nama folder, nama file, nama class, nama method, nama field, struktur widget, dan warna.
+
+### 9.2 Yang Masih Diketahui Belum Diperbaiki
 
 Jujur, ada beberapa hal yang masih tersisa:
 
 | Hal | Dampak | Tingkat kepentingan |
 | :--- | :--- | :--- |
+| URL di dua file `services/` belum cocok dengan port backend | Aplikasi error koneksi walau server hidup | Tinggi |
 | `test/widget_test.dart` masih test counter | `flutter test` gagal | Sedang |
 | `AndroidManifest.xml` tanpa izin INTERNET | Aplikasi tidak bisa request di Android | Tinggi kalau targetnya HP |
 | `AndroidManifest.xml` tanpa `usesCleartextTraffic` | HTTP diblokir di Android 9+ | Tinggi kalau targetnya HP |
 | Stream berhenti permanen setelah satu error | Harus restart aplikasi | Sedang |
-| `result[0]` tanpa cek kosong | Crash kalau tabel servo kosong | Rendah (tabel sudah berisi) |
 | Teks putih di `#FF6500` kontras 2.9:1 | Sulit dibaca sebagian orang | Rendah untuk demo |
 | Tidak ada konfirmasi hapus | Salah tekan berarti data hilang | Sedang |
 | Kegagalan `PUT`/`DELETE` tidak terlihat user | User menekan berulang tanpa tahu | Sedang |
 | Tabel `card` tanpa PRIMARY KEY, berisi data aneh | Duplikat bisa masuk | Rendah |
+| Fungsi generator dan `toJson()` di model tidak terpakai | Menambah isi file tanpa manfaat | Rendah |
 
 Semuanya sudah dijelaskan di bagian file masing-masing, lengkap dengan cara memperbaikinya kalau kamu ingin melanjutkan.
 
@@ -2545,12 +2577,11 @@ Semuanya sudah dijelaskan di bagian file masing-masing, lengkap dengan cara memp
 ### 10.2 Alur Satu Arah yang Perlu Diingat
 
 ```text
-JSON dari server
-    -> Model (fromJson)
-        -> Service (HTTP)
-            -> Provider (polling, cache)
-                -> StreamBuilder (snapshot)
-                    -> Widget (Text, ListView)
+Service (Dio) menerima JSON
+    -> Model.fromJson
+        -> Provider (polling, cache)
+            -> StreamBuilder (snapshot)
+                -> Widget (Text, ListView)
 ```
 
 Setiap lapisan hanya tahu lapisan di sebelahnya. Itulah sebabnya mengubah port hanya perlu satu baris, dan mengubah warna tombol tidak menyentuh kode HTTP sama sekali.

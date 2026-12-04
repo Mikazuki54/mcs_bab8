@@ -1,3 +1,11 @@
+import 'dart:convert';
+
+CardBridgeModel cardBridgeModelFromJson(String str) =>
+    CardBridgeModel.fromJson(json.decode(str));
+
+String cardBridgeModelToJson(CardBridgeModel data) =>
+    json.encode(data.toJson());
+
 class CardBridgeModel {
   List<Result> result;
 
@@ -5,8 +13,14 @@ class CardBridgeModel {
 
   factory CardBridgeModel.fromJson(Map<String, dynamic> json) =>
       CardBridgeModel(
-        result: [for (final x in json["result"]) Result.fromJson(x)],
+        result: List<Result>.from(
+          json["result"].map((x) => Result.fromJson(x)),
+        ),
       );
+
+  Map<String, dynamic> toJson() => {
+    "result": List<dynamic>.from(result.map((x) => x.toJson())),
+  };
 }
 
 class Result {
@@ -15,4 +29,6 @@ class Result {
   Result({required this.id});
 
   factory Result.fromJson(Map<String, dynamic> json) => Result(id: json["id"]);
+
+  Map<String, dynamic> toJson() => {"id": id};
 }

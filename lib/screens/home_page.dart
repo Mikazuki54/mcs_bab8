@@ -43,13 +43,15 @@ class _HomePageState extends State<HomePage> {
             stream: servoStream,
             builder: (context, snapshot) {
               if (snapshot.hasError) {
-                return const Text(
-                  "[ERROR]: Connection Error. Failed to get servo status",
+                return Text(
+                  "[ERROR]: Failed to get servo status: ${snapshot.error}",
                 );
               }
               if (!snapshot.hasData) return const CircularProgressIndicator();
+              final servo = snapshot.data!.result;
+              if (servo.isEmpty) return const Text("Servo status: no data");
               return Text(
-                "Servo Status: ${snapshot.data!.result[0].srvStatus}",
+                "Servo Status: ${servo.first.srvStatus}",
                 style: const TextStyle(fontSize: 20),
               );
             },
